@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>متابعة الطلبة - فترة المراجعات</title>
+<style>
+:root{--bg:#000;--card:#141414;--ink:#fff;--muted:#a1a1aa;--acc:#f97316;--line:#333;--ok:#f97316}
+*{box-sizing:border-box}
+body{margin:0;font-family:Tahoma,system-ui,sans-serif;background:var(--bg);color:var(--ink);padding:14px}
+.wrap{max-width:900px;margin:0 auto}
+h1{font-size:20px;margin:10px 0;color:#f97316}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+h3{margin:0 0 8px;font-size:16px}
+small,.hint{color:var(--muted);font-size:12px}
+input,textarea,select{width:100%;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit;margin:4px 0 10px}
+textarea{min-height:60px}
+button{font:inherit;padding:8px 14px;border:0;border-radius:8px;background:var(--acc);color:#000;font-weight:bold;cursor:pointer;margin:2px}
+button.ghost{background:transparent;color:var(--acc);border:1px solid var(--acc);font-weight:normal}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px}
+.tabs button{white-space:nowrap;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.tabs button.on{background:var(--acc);color:#000}
+.grid{display:grid;grid-template-columns:1fr;gap:12px}
+@media(min-width:700px){.grid{grid-template-columns:1fr 1fr 1fr}}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.row>div{flex:1;min-width:140px}
+.top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+.badge{background:var(--ok);color:#000;font-weight:bold;padding:4px 10px;border-radius:99px;font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{padding:8px;border-bottom:1px solid var(--line);text-align:right}
+svg{display:block;max-width:100%;height:auto}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>متابعة الطلبة - فترة المراجعات</h1>
+  <div id="login"><div class="card"><small>جاري التحميل...</small></div></div>
+  <div id="app" hidden></div>
+</div>
+
+<script>
+const API = 'https://script.google.com/macros/s/AKfycbxkFTnW0M_SfoEPBq34BToZlkNxpW37R9jLm1DoXF3D_zVwzLV5XOsSs2f3Ia04Ts7M/exec';
+const DAYS = 10;
+const PERIODS = [
+  { name: 'الفترة الأولى', time: '6:00 ص - 12:00 م' },
+  { name: 'الفترة الثانية', time: '1:00 م - 4:00 م' },
+  { name: 'الفترة الثالثة', time: '4:30 م - 9:30 م' }
+];
+const COLORS = ['#f97316', '#fb923c', '#fdba74'];
+
+let students = {}, cur = null, day = 0, READONLY = false, PASS = null;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const me = () => students[cur];
+function getDay(i) {
+  const s = me();
+  if (!s.days[i]) s.days[i] = { conditions: '', tasks: ['', '', ''], pct: [0, 0, 0], quiz: '', evalText: '' };
+  return s.days[i];
+}
+function calc(d) {
+  const avg = d.pct.reduce((a, b) => a + b, 0) / 3;
+  const pts = Math.round(avg * 0.7 + (Number(d.quiz) || 0) * 0.3);
+  return { pts, level: pts >= 75 ? 'متقدم' : pts >= 50 ? 'متوسط' : 'مبتدئ' };
+}
+
+function jsonp(params) {
+  return new Promise((resolve, reject) => {
+    const name = 'cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+    const s = document.createElement('script');
+    const done = () => { delete window[name]; s.remove(); };
+    window[name] = d => { done(); resolve(d); };
+    s.onerror = () => { done(); reject(new Error('network')); };
+    s.src = API + '?' + new URLSearchParams({ ...params, callback: name });
+    document.body.appendChild(s);
+    setTimeout(() => { if (window[name]) { done(); reject(new Error('timeout')); } }, 15000);
+  });
+}
+async function save() {
+  if (!cur || READONLY) return;
+  try {
+    await fetch(API, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ sid: cur, name: me().name, days: me().days }) });
+  } catch (e) { alert('ما اتحفظش التغيير'); }
+}
+
+function ring(p) {
+  const r = 30, c = 2 * Math.PI * r;
+  return `<svg width="76" height="76" viewBox="0 0 76 76">
+    <circle cx="38" cy="38" r="${r}" stroke="#333" stroke-width="7" fill="none"/>
+    <circle cx="38" cy="38" r="${r}" stroke="var(--acc)" stroke-width="7" fill="none" stroke-linecap="round"
+      stroke-dasharray="${c * p / 100} ${c}" transform="rotate(-90 38 38)"/>
+    <text x="38" y="43" text-anchor="middle" font-size="14" fill="#fff">${p}%</text></svg>`;
+}
+function line(values, color) {
+  const w = 300, h = 110, pad = 14;
+  const x = i => pad + i * (w - 2 * pad) / (DAYS - 1);
+  const y = v => h - pad - (v / 100) * (h - 2 * pad);
+  return `<svg viewBox="0 0 ${w} ${h}">
+    <polyline points="${values.map((v, i) => x(i) + ',' + y(v)).join(' ')}" fill="none" stroke="${color}" stroke-width="2.5"/>
+    ${values.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="3" fill="${color}"/>`).join('')}</svg>
+    <div class="hint">أيام المراجعة 1 - ${DAYS}</div>`;
+}
+function bars() {
+  const d = getDay(day);
+  const w = 300, h = 130, base = h - 22;
+  return `<svg viewBox="0 0 ${w} ${h}">${d.pct.map((p, n) => {
+    const bh = p / 100 * (base - 10), bx = 30 + n * 90;
+    return `<rect x="${bx}" y="${base - bh}" width="50" height="${bh}" rx="6" fill="${COLORS[n]}"/>
+      <text x="${bx + 25}" y="${base - bh - 4}" text-anchor="middle" font-size="12" fill="#fff">${p}%</text>
+      <text x="${bx + 25}" y="${h - 4}" text-anchor="middle" font-size="11" fill="#9ca3af">${PERIODS[n].name}</text>`;
+  }).join('')}</svg>`;
+}
+function track(n) {
+  return Array.from({ length: DAYS }, (_, i) => (me().days[i] ? me().days[i].pct[n] : 0));
+}
+
+function refresh() {
+  const d = getDay(day);
+  PERIODS.forEach((_, n) => {
+    document.getElementById('c' + n).innerHTML = ring(d.pct[n]);
+    document.getElementById('t' + n).innerHTML = line(track(n), COLORS[n]);
+    document.getElementById('p' + n).textContent = d.pct[n];
+  });
+  document.getElementById('bars').innerHTML = bars();
+  const r = calc(d);
+  document.getElementById('pts').textContent = r.pts;
+  document.getElementById('lvl').textContent = r.level;
+}
+
+function showLogin() {
+  READONLY = false;
+  document.getElementById('login').innerHTML = `
+    <div class="card">
+      <h3>تسجيل الدخول</h3>
+      <label>رقم الطالب</label><input id="sid" inputmode="numeric">
+      <label>اسم الطالب</label><input id="sname">
+      <button onclick="register()">دخول</button>
+      <div style="margin-top:12px"><button class="ghost" onclick="teacher()">لوحة المدرس</button></div>
+    </div>`;
+  show('login');
+}
+function show(which) {
+  document.getElementById('login').hidden = which !== 'login';
+  document.getElementById('app').hidden = which !== 'app';
+}
+
+async function register() {
+  const sid = document.getElementById('sid').value.trim().replace(/[^\w-]/g, '');
+  const name = document.getElementById('sname').value.trim();
+  if (!sid || !name) { alert('اكتب الرقم والاسم'); return; }
+  try {
+    const res = await jsonp({ action: 'get', sid });
+    students[sid] = res.student || { sid, name, days: {} };
+  } catch (e) { alert('تعذر الاتصال بالسيرفر'); return; }
+  cur = sid; day = 0;
+  await save();
+  renderApp();
+}
+
+function renderApp() {
+  const d = getDay(day);
+  const tabs = Array.from({ length: DAYS }, (_, i) =>
+    `<button class="${i === day ? 'on' : ''}" onclick="goDay(${i})">يوم ${i + 1}</button>`).join('');
+  const periods = PERIODS.map((p, n) => `
+    <div class="card">
+      <h3>${p.name} <small>${p.time}</small></h3>
+      <div class="row">
+        <div id="c${n}" style="flex:0 0 auto">${ring(d.pct[n])}</div>
+        <div><small>الإنجاز: <span id="p${n}">${d.pct[n]}</span>%</small>
+          <input type="range" min="0" max="100" value="${d.pct[n]}" ${READONLY ? 'disabled' : ''} oninput="setPct(${n}, this.value)"></div>
+      </div>
+      <label>تاسك اليوم</label>
+      <input value="${esc(d.tasks[n])}" ${READONLY ? 'disabled' : ''} oninput="setTask(${n}, this.value)">
+      <div id="t${n}">${line(track(n), COLORS[n])}</div>
+    </div>`).join('');
+
+  document.getElementById('app').innerHTML = `
+    <div class="card top">
+      <div><b>${esc(me().name)}</b> <small>رقم: ${esc(cur)}</small> ${READONLY ? '<small>(عرض فقط)</small>' : ''}</div>
+      <div><span class="badge">المستوى: <span id="lvl"></span></span>
+      ${READONLY ? '<button class="ghost" onclick="teacher()">رجوع للوحة المدرس</button>' : ''}</div>
+    </div>
+    <div class="tabs">${tabs}</div>
+    <div class="card">
+      <h3>شروط اليوم ${day + 1}</h3>
+      <textarea ${READONLY ? 'disabled' : ''} oninput="setField('conditions', this.value)">${esc(d.conditions)}</textarea>
+    </div>
+    <div class="grid">${periods}</div>
+    <div class="card">
+      <h3>منحنى اليوم</h3>
+      <div id="bars">${bars()}</div>
+      <small>النقاط: <b id="pts"></b></small>
+    </div>
+    <div class="card">
+      <div class="row">
+        <div><label>درجة الكويز (من 100)</label>
+          <input type="number" min="0" max="100" value="${esc(d.quiz)}" ${READONLY ? 'disabled' : ''} oninput="setField('quiz', this.value)"></div>
+        <div><label>تقييم اليوم</label>
+          <input value="${esc(d.evalText)}" ${READONLY ? 'disabled' : ''} oninput="setField('evalText', this.value)"></div>
+      </div>
+    </div>`;
+  show('app');
+  refresh();
+}
+
+function goDay(i) { day = i; renderApp(); }
+function setPct(n, v) { getDay(day).pct[n] = Number(v); refresh(); save(); }
+function setTask(n, v) { getDay(day).tasks[n] = v; save(); }
+function setField(k, v) {
+  getDay(day)[k] = k === 'quiz' ? Math.max(0, Math.min(100, Number(v) || 0)) : v;
+  refresh(); save();
+}
+
+async function teacher() {
+  if (!PASS) PASS = localStorage.getItem('teacherPass') || prompt('كلمة سر المدرس');
+  if (!PASS) return;
+  let res;
+  try { res = await jsonp({ action: 'list', pass: PASS }); }
+  catch (e) { alert('تعذر الاتصال بالسيرفر'); return; }
+  if (res.error) { PASS = null; localStorage.removeItem('teacherPass'); alert('كلمة السر غلط'); return; }
+  localStorage.setItem('teacherPass', PASS);
+  students = {};
+  res.students.forEach(s => { students[s.sid] = s; });
+  const opts = Array.from({ length: DAYS }, (_, i) => `<option value="${i}">يوم ${i + 1}</option>`).join('');
+  document.getElementById('login').innerHTML = `
+    <div class="card">
+      <div class="top"><h3>لوحة المدرس</h3>
+        <div><select id="tday" onchange="fillTeacher()" style="width:auto">${opts}</select>
+        <button class="ghost" onclick="teacher()">تحديث</button>
+        <button class="ghost" onclick="PASS=null;localStorage.removeItem('teacherPass');location.href=location.pathname">خروج</button></div></div>
+      <div id="trows"></div>
+    </div>`;
+  show('login');
+  fillTeacher();
+}
+function fillTeacher() {
+  const i = Number(document.getElementById('tday').value);
+  const rows = Object.values(students).map(s => {
+    const d = (s.days && s.days[i]) || { pct: [0, 0, 0], quiz: '', evalText: '' };
+    const r = calc({ pct: d.pct || [0, 0, 0], quiz: d.quiz });
+    return `<tr><td><button class="ghost" onclick="viewStudent('${esc(s.sid)}')">${esc(s.name)}</button></td>
+      <td>${esc(s.sid)}</td><td>${(d.pct || [0, 0, 0]).map(p => p + '%').join(' / ')}</td>
+      <td>${r.pts}</td><td>${r.level}</td><td>${esc(d.quiz)}</td><td>${esc(d.evalText)}</td></tr>`;
+  }).join('');
+  document.getElementById('trows').innerHTML = rows
+    ? `<table><tr><th>الاسم</th><th>الرقم</th><th>الفترات</th><th>النقاط</th><th>المستوى</th><th>الكويز</th><th>التقييم</th></tr>${rows}</table>`
+    : '<small>لا يوجد طلبة بعد</small>';
+}
+function viewStudent(sid) { cur = sid; day = 0; READONLY = true; renderApp(); }
+
+async function openStudent() {
+  const sid = new URLSearchParams(location.search).get('sid') || 'guest';
+  cur = sid;
+  try {
+    const res = await jsonp({ action: 'get', sid });
+    students[sid] = res.student || { sid, name: 'طالب', days: {} };
+  } catch (e) {
+    students[sid] = students[sid] || { sid, name: 'طالب', days: {} };
+  }
+  renderApp();
+}
+
+// لوحة المدرس بالرابط: ...#teacher ، والطالب بيفتح الموقع على طول: ...?sid=رقم_الطالب
+if (location.hash === '#teacher') teacher(); else openStudent();
+</script>
+</body>
+</html>
